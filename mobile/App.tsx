@@ -2,6 +2,9 @@ import { StatusBar } from 'expo-status-bar';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as ImagePicker from 'expo-image-picker';
 import { useRef, useState } from 'react';
+import WarningScanner from './src/components/WarningScanner';
+import SymptomChecker from './src/components/SymptomChecker';
+import MechanicReport from './src/components/MechanicReport';
 import {
   ActivityIndicator,
   Alert,
@@ -14,6 +17,10 @@ import {
   View,
   useWindowDimensions,
 } from 'react-native';
+import {
+  VehicleEvidenceProvider,
+  useVehicleEvidence,
+} from './src/context/VehicleEvidenceContext';
 
 type Part = {
   name: string;
@@ -50,7 +57,7 @@ type Photo = {
   mimeType: string;
 };
 
-type Tab = 'home' | 'engine';
+type Tab = 'home' | 'engine' | 'warnings' | 'symptoms' | 'report';
 
 const MODEL_ID = 'google/gemini-3.8-flash';
 const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
@@ -100,6 +107,17 @@ const SCAN_SCHEMA = {
 };
 
 export default function App() {
+  return (
+    <VehicleEvidenceProvider>
+      <AutoSenseApp />
+    </VehicleEvidenceProvider>
+  );
+}
+
+function AutoSenseApp() {
+  const { setEngineEvidence } =
+    useVehicleEvidence();
+
   const [tab, setTab] = useState<Tab>('home');
   const [photo, setPhoto] = useState<Photo | null>(null);
   const [cameraOpen, setCameraOpen] = useState(false);
@@ -199,7 +217,7 @@ export default function App() {
         throw new Error('The model response did not include usable part labels. Please try again.');
       }
       const parts = Array.isArray(parsed.parts) ? parsed.parts : [];
-      setScanResult({
+      const nextResult: ScanResult = {
         isEngineBay: Boolean(parsed.isEngineBay),
         summary: parsed.summary || 'Scan complete.',
         parts: parts.map((part) => ({
@@ -209,6 +227,19 @@ export default function App() {
           width: clamp(part.width, 0, 1000),
           height: clamp(part.height, 0, 1000),
         })),
+      };
+
+      setScanResult(nextResult);
+
+      setEngineEvidence({
+        photo: image,
+        summary: nextResult.summary,
+        parts: nextResult.parts.map(
+          ({ name, description }) => ({
+            name,
+            description,
+          }),
+        ),
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Could not complete the scan.';
@@ -232,7 +263,16 @@ export default function App() {
     };
     setPhoto(nextPhoto);
     setScanResult(null);
-    if (OPENROUTER_API_KEY) void scanImage(nextPhoto);
+
+    setEngineEvidence({
+      photo: nextPhoto,
+      summary: '',
+      parts: [],
+    });
+
+    if (OPENROUTER_API_KEY) {
+      void scanImage(nextPhoto);
+    }
   };
 
   const choosePhoto = async () => {
@@ -273,6 +313,13 @@ export default function App() {
       setPhoto(nextPhoto);
       setCameraOpen(false);
       setScanResult(null);
+
+      setEngineEvidence({
+        photo: nextPhoto,
+        summary: '',
+        parts: [],
+      });
+
       await scanImage(nextPhoto);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Could not capture the photo.';
@@ -308,7 +355,17 @@ export default function App() {
                 </Pressable>
               </View>
             </View>
-          ) : (
+          ) : tab === 'warnings' ? (
+            <WarningScanner />
+            ) : tab === 'symptoms' ? (
+              <SymptomChecker
+                onOpenReport={() => setTab('report')}
+              />
+            ) : tab === 'report' ? (
+              <MechanicReport
+                onOpenSymptoms={() => setTab('symptoms')}
+              />
+            ) : (
             <View>
               <Text style={styles.eyebrow}>IMAGE PART LABELING</Text>
               <Text style={styles.screenTitle}>Engine bay</Text>
@@ -429,6 +486,9 @@ export default function App() {
         <View style={styles.tabBar}>
           <TabButton icon="⌂" label="Home" active={tab === 'home'} onPress={() => { setCameraOpen(false); setTab('home'); }} />
           <TabButton icon="⚙" label="Engine bay" active={tab === 'engine'} onPress={() => setTab('engine')} />
+          <TabButton icon="⚠" label="Warnings" active={tab === 'warnings'} onPress={() => { setCameraOpen(false); setTab('warnings'); }} />
+          <TabButton icon="⌕" label="Symptoms" active={tab === 'symptoms'} onPress={() => { setCameraOpen(false); setTab('symptoms'); }} />
+          <TabButton icon="▤" label="Report" active={tab === 'report'} onPress={() => { setCameraOpen(false); setTab('report'); }} />
         </View>
       </View>
     </SafeAreaView>
