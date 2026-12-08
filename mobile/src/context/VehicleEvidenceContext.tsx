@@ -10,6 +10,8 @@ export type SessionPhoto = {
   uri: string;
   base64: string;
   mimeType: string;
+  width?: number;
+  height?: number;
 };
 
 export type EnginePart = {
@@ -34,6 +36,10 @@ export type DashboardLight = {
   meaning: string;
   urgency: WarningUrgency;
   confidence: 'high' | 'medium' | 'low';
+  x: number;
+  y: number;
+  width: number;
+  height: number;
 };
 
 export type DashboardResult = {

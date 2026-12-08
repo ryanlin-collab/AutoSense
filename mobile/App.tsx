@@ -1,7 +1,8 @@
 import { StatusBar } from 'expo-status-bar';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as ImagePicker from 'expo-image-picker';
-import { useRef, useState } from 'react';
+import * as ScreenOrientation from 'expo-screen-orientation';
+import { useEffect, useRef, useState } from 'react';
 import WarningScanner from './src/components/WarningScanner';
 import SymptomChecker from './src/components/SymptomChecker';
 import MechanicReport from './src/components/MechanicReport';
@@ -9,6 +10,7 @@ import {
   ActivityIndicator,
   Alert,
   Image,
+  Modal,
   Pressable,
   SafeAreaView,
   ScrollView,
@@ -62,6 +64,8 @@ type Tab = 'home' | 'engine' | 'warnings' | 'symptoms' | 'report';
 const MODEL_ID = 'google/gemini-3.8-flash';
 const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
 const FRAME_HEIGHT = 250;
+const RESULT_IMAGE_HEIGHT = 340;
+const PART_COLORS = ['#7DE3FF', '#FFD166', '#FF7A90', '#B8F36B', '#C5A3FF', '#FF9F5A', '#59D3B8', '#F49BD1', '#A9C8FF', '#D7E36A'];
 const OPENROUTER_API_KEY = process.env.EXPO_PUBLIC_OPENROUTER_API_KEY?.trim() ?? '';
 
 const COLORS = {
@@ -124,9 +128,16 @@ function AutoSenseApp() {
   const [cameraReady, setCameraReady] = useState(false);
   const [scanResult, setScanResult] = useState<ScanResult | null>(null);
   const [scanning, setScanning] = useState(false);
+  const [fullScreenImage, setFullScreenImage] = useState(false);
   const [permission, requestPermission] = useCameraPermissions();
   const cameraRef = useRef<CameraView>(null);
-  const { width: windowWidth } = useWindowDimensions();
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+
+  useEffect(() => {
+    if (!fullScreenImage) return undefined;
+    void ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.LANDSCAPE);
+    return () => { void ScreenOrientation.unlockAsync(); };
+  }, [fullScreenImage]);
 
   const scanImage = async (image: Photo) => {
     if (!OPENROUTER_API_KEY) {
@@ -329,10 +340,16 @@ function AutoSenseApp() {
 
   const frameWidth = windowWidth - 48;
   const photoRatio = photo ? photo.width / photo.height : 4 / 3;
-  const displayedWidth = Math.min(frameWidth, FRAME_HEIGHT * photoRatio);
-  const displayedHeight = Math.min(FRAME_HEIGHT, frameWidth / photoRatio);
+  const displayedWidth = Math.min(frameWidth, RESULT_IMAGE_HEIGHT * photoRatio);
+  const displayedHeight = Math.min(RESULT_IMAGE_HEIGHT, frameWidth / photoRatio);
   const offsetX = (frameWidth - displayedWidth) / 2;
-  const offsetY = (FRAME_HEIGHT - displayedHeight) / 2;
+  const offsetY = (RESULT_IMAGE_HEIGHT - displayedHeight) / 2;
+  const fullWidth = windowWidth;
+  const fullStageHeight = windowHeight;
+  const fullDisplayedWidth = Math.min(fullWidth, fullStageHeight * photoRatio);
+  const fullDisplayedHeight = Math.min(fullStageHeight, fullWidth / photoRatio);
+  const fullOffsetX = (fullWidth - fullDisplayedWidth) / 2;
+  const fullOffsetY = (fullStageHeight - fullDisplayedHeight) / 2;
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -409,7 +426,8 @@ function AutoSenseApp() {
               ) : photo ? (
                 <View style={styles.photoCard}>
                   <View style={styles.resultImageStage}>
-                    <Image source={{ uri: photo.uri }} style={styles.preview} resizeMode="contain" />
+                    <Image source={{ uri: photo.uri }} style={styles.resultPreview} resizeMode="contain" />
+                    {scanResult && <Pressable accessibilityRole="button" accessibilityLabel="View engine bay image full screen" style={styles.expandButton} onPress={() => setFullScreenImage(true)}><Text style={styles.expandIcon}>⛶</Text></Pressable>}
                     {scanResult?.parts.map((part, index) => (
                       <View
                         key={`${part.name}-${index}`}
@@ -420,14 +438,16 @@ function AutoSenseApp() {
                             top: offsetY + (part.y / 1000) * displayedHeight,
                             width: Math.max(28, (part.width / 1000) * displayedWidth),
                             height: Math.max(28, (part.height / 1000) * displayedHeight),
+                            borderColor: PART_COLORS[index % PART_COLORS.length],
+                            backgroundColor: `${PART_COLORS[index % PART_COLORS.length]}22`,
                           },
                         ]}
                       >
-                        <Text numberOfLines={1} style={styles.detectionLabel}>{part.name}</Text>
+                        <Text style={[styles.detectionLabel, { backgroundColor: PART_COLORS[index % PART_COLORS.length] }]}>{index + 1}</Text>
                       </View>
                     ))}
                   </View>
-                  <Text style={styles.photoCaption}>AI labels are approximate. Check the label against your owner’s manual.</Text>
+                  <Text style={styles.photoCaption}>Tap ⛶ to enlarge. AI labels are approximate; check your owner’s manual.</Text>
                 </View>
               ) : (
                 <View style={styles.emptyPhoto}>
@@ -469,7 +489,7 @@ function AutoSenseApp() {
                   <Text style={styles.summary}>{scanResult.summary}</Text>
                   {scanResult.parts.map((part, index) => (
                     <View key={`${part.name}-${index}`} style={styles.resultRow}>
-                      <View style={styles.resultDot} />
+                      <View style={[styles.resultNumber, { backgroundColor: PART_COLORS[index % PART_COLORS.length] }]}><Text style={styles.resultNumberText}>{index + 1}</Text></View>
                       <View style={styles.resultCopy}>
                         <Text style={styles.resultName}>{part.name}</Text>
                         <Text style={styles.resultDescription}>{part.description}</Text>
@@ -482,6 +502,19 @@ function AutoSenseApp() {
             </View>
           )}
         </ScrollView>
+
+        <Modal visible={fullScreenImage && Boolean(photo)} animationType="fade" supportedOrientations={['landscape']} onRequestClose={() => setFullScreenImage(false)}>
+          {photo && <View style={styles.fullScreen}>
+            <Image source={{ uri: photo.uri }} style={styles.fullScreenPreview} resizeMode="contain" />
+            <Pressable accessibilityRole="button" accessibilityLabel="Close full screen image" style={styles.fullScreenClose} onPress={() => setFullScreenImage(false)}><Text style={styles.closeCameraText}>×</Text></Pressable>
+            {scanResult?.parts.map((part, index) => {
+              const color = PART_COLORS[index % PART_COLORS.length];
+              return <View key={`${part.name}-${index}`} style={[styles.fullScreenBox, { left: fullOffsetX + (part.x / 1000) * fullDisplayedWidth, top: fullOffsetY + (part.y / 1000) * fullDisplayedHeight, width: Math.max(28, (part.width / 1000) * fullDisplayedWidth), height: Math.max(28, (part.height / 1000) * fullDisplayedHeight), borderColor: color, backgroundColor: `${color}22` }]}>
+                <Text style={[styles.fullScreenLabel, { backgroundColor: color }]} numberOfLines={1}>{part.name}</Text>
+              </View>;
+            })}
+          </View>}
+        </Modal>
 
         <View style={styles.tabBar}>
           <TabButton icon="⌂" label="Home" active={tab === 'home'} onPress={() => { setCameraOpen(false); setTab('home'); }} />
@@ -555,10 +588,17 @@ const styles = StyleSheet.create({
   cameraHint: { position: 'absolute', bottom: 10, alignSelf: 'center', backgroundColor: 'rgba(0,0,0,0.65)', paddingHorizontal: 12, paddingVertical: 7, borderRadius: 20 },
   cameraHintText: { color: 'white', fontSize: 10, fontWeight: '600' },
   photoCard: { marginTop: 18, backgroundColor: COLORS.panel, borderColor: COLORS.border, borderWidth: 1, borderRadius: 16, overflow: 'hidden' },
-  resultImageStage: { height: FRAME_HEIGHT, width: '100%', backgroundColor: '#05080B', position: 'relative' },
-  preview: { width: '100%', height: FRAME_HEIGHT },
-  detectionBox: { position: 'absolute', borderWidth: 2, borderColor: COLORS.green, backgroundColor: 'rgba(184, 243, 107, 0.08)' },
-  detectionLabel: { position: 'absolute', top: 0, left: 0, maxWidth: 150, overflow: 'hidden', color: '#10200C', backgroundColor: COLORS.green, paddingHorizontal: 5, paddingVertical: 2, fontSize: 9, lineHeight: 13, fontWeight: '800', borderTopLeftRadius: 4, borderTopRightRadius: 4 },
+  resultImageStage: { height: RESULT_IMAGE_HEIGHT, width: '100%', backgroundColor: '#05080B', position: 'relative' },
+  resultPreview: { width: '100%', height: RESULT_IMAGE_HEIGHT },
+  expandButton: { position: 'absolute', right: 10, top: 10, zIndex: 5, width: 38, height: 38, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.72)' },
+  expandIcon: { color: 'white', fontSize: 23, lineHeight: 27 },
+  detectionBox: { position: 'absolute', borderWidth: 2 },
+  detectionLabel: { position: 'absolute', top: -1, left: -1, minWidth: 23, textAlign: 'center', color: '#101820', paddingHorizontal: 5, paddingVertical: 2, fontSize: 12, lineHeight: 16, fontWeight: '900', borderTopLeftRadius: 4, borderTopRightRadius: 4 },
+  fullScreen: { flex: 1, backgroundColor: '#05080B', alignItems: 'center', justifyContent: 'center' },
+  fullScreenPreview: { width: '100%', height: '100%' },
+  fullScreenClose: { position: 'absolute', right: 16, top: 16, zIndex: 10, width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.75)' },
+  fullScreenBox: { position: 'absolute', borderWidth: 2 },
+  fullScreenLabel: { position: 'absolute', top: -27, left: -2, maxWidth: 240, color: '#101820', paddingHorizontal: 7, paddingVertical: 4, fontSize: 13, fontWeight: '800', borderRadius: 5, overflow: 'hidden' },
   photoCaption: { color: COLORS.muted, fontSize: 10, lineHeight: 15, paddingHorizontal: 12, paddingVertical: 9 },
   scanButton: { marginTop: 15 },
   disabledButton: { opacity: 0.45 },
@@ -567,7 +607,8 @@ const styles = StyleSheet.create({
   resultsTitle: { color: COLORS.text, fontSize: 16, fontWeight: '700', marginBottom: 2 },
   summary: { color: COLORS.muted, fontSize: 12, lineHeight: 18, marginBottom: 3 },
   resultRow: { flexDirection: 'row', alignItems: 'flex-start', minHeight: 52, backgroundColor: COLORS.panel, borderRadius: 11, padding: 12 },
-  resultDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: COLORS.green, marginRight: 10, marginTop: 5 },
+  resultNumber: { width: 26, height: 26, borderRadius: 8, alignItems: 'center', justifyContent: 'center', marginRight: 10 },
+  resultNumberText: { color: '#101820', fontSize: 13, fontWeight: '900' },
   resultCopy: { flex: 1 },
   resultName: { color: COLORS.text, fontSize: 13, fontWeight: '700', textTransform: 'capitalize' },
   resultDescription: { color: COLORS.muted, fontSize: 11, lineHeight: 16, marginTop: 3 },

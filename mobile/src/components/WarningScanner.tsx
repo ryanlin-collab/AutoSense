@@ -1,14 +1,17 @@
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as ImagePicker from 'expo-image-picker';
-import { useRef, useState } from 'react';
+import * as ScreenOrientation from 'expo-screen-orientation';
+import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
   Image,
+  Modal,
   Pressable,
   StyleSheet,
   Text,
   View,
+  useWindowDimensions,
 } from 'react-native';
 
 import {
@@ -52,6 +55,9 @@ const COLORS = {
   darkGreen: '#152013',
   black: '#05080B',
 };
+const PART_COLORS = ['#7DE3FF', '#FFD166', '#FF7A90', '#B8F36B', '#C5A3FF', '#FF9F5A', '#59D3B8', '#F49BD1'];
+const RESULT_IMAGE_HEIGHT = 340;
+const CALLOUT_SIZE = 32;
 
 const WARNING_SCHEMA = {
   type: 'json_schema',
@@ -93,6 +99,10 @@ const WARNING_SCHEMA = {
                 type: 'string',
                 enum: ['high', 'medium', 'low'],
               },
+              x: { type: 'number' },
+              y: { type: 'number' },
+              width: { type: 'number' },
+              height: { type: 'number' },
             },
             required: [
               'name',
@@ -100,6 +110,10 @@ const WARNING_SCHEMA = {
               'meaning',
               'urgency',
               'confidence',
+              'x',
+              'y',
+              'width',
+              'height',
             ],
             additionalProperties: false,
           },
@@ -127,11 +141,19 @@ export default function WarningScanner() {
   const [cameraOpen, setCameraOpen] = useState(false);
   const [cameraReady, setCameraReady] = useState(false);
   const [scanning, setScanning] = useState(false);
+  const [fullScreenImage, setFullScreenImage] = useState(false);
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
 
   const [permission, requestPermission] =
     useCameraPermissions();
 
   const cameraRef = useRef<CameraView>(null);
+
+  useEffect(() => {
+    if (!fullScreenImage) return undefined;
+    void ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.LANDSCAPE);
+    return () => { void ScreenOrientation.unlockAsync(); };
+  }, [fullScreenImage]);
 
   const choosePhoto = async () => {
     try {
@@ -162,6 +184,8 @@ export default function WarningScanner() {
         uri: asset.uri,
         base64: asset.base64,
         mimeType: normalizeMimeType(asset.mimeType),
+        width: asset.width,
+        height: asset.height,
       };
 
       setPhoto(nextPhoto);
@@ -225,6 +249,8 @@ export default function WarningScanner() {
         uri: captured.uri,
         base64: captured.base64,
         mimeType: 'image/jpeg',
+        width: captured.width,
+        height: captured.height,
       };
 
       setPhoto(nextPhoto);
@@ -272,14 +298,14 @@ export default function WarningScanner() {
         {
           role: 'system',
           content:
-            'You identify illuminated vehicle dashboard warning symbols from photos. Return only the requested JSON. Identify only clearly visible illuminated symbols. Do not invent or infer symbols that are not visibly illuminated. A static photo cannot reliably prove whether the engine is running. If many unrelated warning lights are illuminated together, recognize that this may be the normal ignition startup or bulb-check cycle. Mention this possibility in the summary and explain that the user should check whether the lights remain illuminated after the engine starts. Do not assign stop_safely solely because a symbol is red when the engine state is unknown. Use stop_safely only when the image provides strong visual evidence of an immediate hazard. Otherwise use service_soon or check_when_convenient. Never make a definitive diagnosis, claim that a component has failed, or guarantee that the vehicle is safe to drive. Exact meanings vary by vehicle, so tell the user to confirm results in the owner manual. Return no more than 8 lights. If this is not a vehicle dashboard, set isDashboard to false and return no lights.',
+            'You identify illuminated vehicle dashboard warning symbols from photos. Return only the requested JSON. Identify only clearly visible illuminated symbols. For each identified symbol, include an approximate bounding box x, y, width, height using coordinates from 0 to 1000 relative to the full image, top-left origin. Do not invent or infer symbols that are not visibly illuminated. A static photo cannot reliably prove whether the engine is running. If many unrelated warning lights are illuminated together, recognize that this may be the normal ignition startup or bulb-check cycle. Mention this possibility in the summary and explain that the user should check whether the lights remain illuminated after the engine starts. Do not assign stop_safely solely because a symbol is red when the engine state is unknown. Use stop_safely only when the image provides strong visual evidence of an immediate hazard. Otherwise use service_soon or check_when_convenient. Never make a definitive diagnosis, claim that a component has failed, or guarantee that the vehicle is safe to drive. Exact meanings vary by vehicle, so tell the user to confirm results in the owner manual. Return no more than 8 lights. If this is not a vehicle dashboard, set isDashboard to false and return no lights.',
         },
         {
           role: 'user',
           content: [
             {
               type: 'text',
-              text: 'Identify only the clearly illuminated dashboard symbols. Give a concise possible meaning, cautious urgency, and visual confidence for each.',
+              text: 'Identify only the clearly illuminated dashboard symbols. Give a concise possible meaning, cautious urgency, visual confidence, and approximate bounding box for each.',
             },
             {
               type: 'image_url',
@@ -465,16 +491,22 @@ export default function WarningScanner() {
         </View>
       ) : photo ? (
         <View style={styles.photoCard}>
-          <Image
-            accessibilityLabel="Selected dashboard photo"
-            source={{ uri: photo.uri }}
-            style={styles.preview}
-            resizeMode="contain"
-          />
+          {(() => {
+            const ratio = photo.width && photo.height ? photo.width / photo.height : 4 / 3;
+            const frameWidth = windowWidth - 50;
+            const shownWidth = Math.min(frameWidth, RESULT_IMAGE_HEIGHT * ratio);
+            const shownHeight = Math.min(RESULT_IMAGE_HEIGHT, frameWidth / ratio);
+            const offsetX = (frameWidth - shownWidth) / 2;
+            const offsetY = (RESULT_IMAGE_HEIGHT - shownHeight) / 2;
+            return <View style={styles.imageStage}>
+              <Image accessibilityLabel="Selected dashboard photo" source={{ uri: photo.uri }} style={styles.preview} resizeMode="contain" />
+              {result && <Pressable accessibilityRole="button" accessibilityLabel="View dashboard image full screen" style={styles.expandButton} onPress={() => setFullScreenImage(true)}><Text style={styles.expandIcon}>⛶</Text></Pressable>}
+              {result && <WarningAnnotations lights={result.lights} width={frameWidth} height={RESULT_IMAGE_HEIGHT} imageLeft={offsetX} imageTop={offsetY} imageWidth={shownWidth} imageHeight={shownHeight} />}
+            </View>;
+          })()}
 
           <Text style={styles.caption}>
-            Confirm every result in your vehicle
-            owner’s manual.
+            Tap ⛶ to enlarge. Confirm every result in your owner’s manual.
           </Text>
         </View>
       ) : (
@@ -595,17 +627,7 @@ export default function WarningScanner() {
               key={`${light.name}-${index}`}
               style={styles.resultCard}
             >
-              <View
-                accessible={false}
-                style={[
-                  styles.dot,
-                  {
-                    backgroundColor: warningColor(
-                      light.color,
-                    ),
-                  },
-                ]}
-              />
+              <View style={[styles.numberBadge, { backgroundColor: PART_COLORS[index % PART_COLORS.length] }]}><Text style={styles.numberText}>{index + 1}</Text></View>
 
               <View style={styles.resultCopy}>
                 <View style={styles.resultHeader}>
@@ -649,8 +671,134 @@ export default function WarningScanner() {
         diagnosis. Follow your owner’s manual and seek
         professional help when unsure.
       </Text>
+
+      <Modal visible={fullScreenImage && Boolean(photo)} animationType="fade" supportedOrientations={['landscape']} onRequestClose={() => setFullScreenImage(false)}>
+        {photo && (() => {
+          const ratio = photo.width && photo.height ? photo.width / photo.height : 4 / 3;
+          const shownWidth = Math.min(windowWidth, windowHeight * ratio);
+          const shownHeight = Math.min(windowHeight, windowWidth / ratio);
+          const offsetX = (windowWidth - shownWidth) / 2;
+          const offsetY = (windowHeight - shownHeight) / 2;
+          return <View style={styles.fullScreen}>
+            <Image source={{ uri: photo.uri }} style={styles.fullScreenPreview} resizeMode="contain" />
+            <Pressable accessibilityRole="button" accessibilityLabel="Close full screen image" style={styles.fullScreenClose} onPress={() => setFullScreenImage(false)}><Text style={styles.closeText}>×</Text></Pressable>
+            {result && <WarningAnnotations lights={result.lights} width={windowWidth} height={windowHeight} imageLeft={offsetX} imageTop={offsetY} imageWidth={shownWidth} imageHeight={shownHeight} fullScreen />}
+          </View>;
+        })()}
+      </Modal>
     </View>
   );
+}
+
+function WarningAnnotations({
+  lights,
+  width,
+  height,
+  imageLeft,
+  imageTop,
+  imageWidth,
+  imageHeight,
+  fullScreen = false,
+}: {
+  lights: DashboardLight[];
+  width: number;
+  height: number;
+  imageLeft: number;
+  imageTop: number;
+  imageWidth: number;
+  imageHeight: number;
+  fullScreen?: boolean;
+}) {
+  const markerStyle = fullScreen ? styles.fullScreenCallout : styles.detectionCallout;
+  const labelStyle = fullScreen ? styles.fullScreenCalloutLabel : styles.detectionCalloutLabel;
+  const placements = getCalloutPlacements(lights, width, height, imageLeft, imageTop, imageWidth, imageHeight);
+  return <View pointerEvents="none" style={styles.annotationLayer}>{placements.map(({ x, y, startX, startY, endX, endY }, index) => {
+    const color = PART_COLORS[index % PART_COLORS.length];
+    const dx = endX - startX;
+    const dy = endY - startY;
+    const length = Math.sqrt(dx * dx + dy * dy);
+    const angle = Math.atan2(dy, dx) * 180 / Math.PI;
+    if (length < 1) return null;
+    return <View key={`${lights[index].name}-${index}`} style={styles.annotationItem}>
+      <View style={[styles.calloutLine, { left: (startX + endX) / 2 - length / 2, top: (startY + endY) / 2 - 1, width: length, backgroundColor: color, transform: [{ rotate: `${angle}deg` }] }]} />
+      <View style={[markerStyle, { left: x, top: y, borderColor: color, backgroundColor: `${COLORS.black}E8` }]}>
+        <Text style={[labelStyle, { color }]}>{index + 1}</Text>
+      </View>
+    </View>;
+  })}</View>;
+}
+
+type CalloutRect = { left: number; top: number; right: number; bottom: number };
+type CalloutPlacement = { x: number; y: number; startX: number; startY: number; endX: number; endY: number };
+
+function getCalloutPlacements(lights: DashboardLight[], width: number, height: number, imageLeft: number, imageTop: number, imageWidth: number, imageHeight: number): CalloutPlacement[] {
+  const targets = lights.map((light) => ({
+    left: imageLeft + light.x / 1000 * imageWidth,
+    top: imageTop + light.y / 1000 * imageHeight,
+    right: imageLeft + (light.x + light.width) / 1000 * imageWidth,
+    bottom: imageTop + (light.y + light.height) / 1000 * imageHeight,
+  }));
+  const placements: CalloutPlacement[] = [];
+  const size = CALLOUT_SIZE;
+  const gap = 9;
+  const directions = [[0, -1], [1, 0], [0, 1], [-1, 0], [0.7, -0.7], [0.7, 0.7], [-0.7, 0.7], [-0.7, -0.7]];
+
+  targets.forEach((target, index) => {
+    const cx = (target.left + target.right) / 2;
+    const cy = (target.top + target.bottom) / 2;
+    let best: CalloutPlacement | null = null;
+    let bestScore = Number.POSITIVE_INFINITY;
+    for (const distance of [gap + size / 2, gap + size, gap + size * 1.5, gap + size * 2]) {
+      for (const [dirX, dirY] of directions) {
+        const nx = dirX / Math.hypot(dirX, dirY);
+        const ny = dirY / Math.hypot(dirX, dirY);
+        const x = cx + nx * (Math.max(size / 2, (target.right - target.left) / 2) + distance) - size / 2;
+        const y = cy + ny * (Math.max(size / 2, (target.bottom - target.top) / 2) + distance) - size / 2;
+        if (x < 2 || y < 2 || x + size > width - 2 || y + size > height - 2) continue;
+        const box: CalloutRect = { left: x, top: y, right: x + size, bottom: y + size };
+        const anchor = nearestPointOnRect(cx, cy, box);
+        const endpoint = nearestPointOnRect(anchor.x, anchor.y, target, gap / 2);
+        let score = Math.hypot(endpoint.x - anchor.x, endpoint.y - anchor.y);
+        // Prefer boxes in the photo's unused margin when a target is near an edge.
+        if (x < imageLeft || x + size > imageLeft + imageWidth || y < imageTop || y + size > imageTop + imageHeight) score += 10;
+        for (const previous of placements) {
+          if (rectsOverlap(box, { left: previous.x - 4, top: previous.y - 4, right: previous.x + size + 4, bottom: previous.y + size + 4 })) score += 10000;
+        }
+        targets.forEach((other, otherIndex) => {
+          if (otherIndex !== index && rectsOverlap(box, padRect(other, 3))) score += 10000;
+          if (otherIndex !== index && segmentCrossesRect(anchor, endpoint, padRect(other, 5))) score += 10000;
+        });
+        if (score < bestScore) {
+          bestScore = score;
+          best = { x, y, startX: anchor.x, startY: anchor.y, endX: endpoint.x, endY: endpoint.y };
+        }
+      }
+    }
+    if (best) placements.push(best);
+  });
+  return placements;
+}
+
+function nearestPointOnRect(x: number, y: number, rect: CalloutRect, inset = 0) {
+  return { x: Math.min(rect.right - inset, Math.max(rect.left + inset, x)), y: Math.min(rect.bottom - inset, Math.max(rect.top + inset, y)) };
+}
+
+function padRect(rect: CalloutRect, amount: number): CalloutRect {
+  return { left: rect.left - amount, top: rect.top - amount, right: rect.right + amount, bottom: rect.bottom + amount };
+}
+
+function rectsOverlap(a: CalloutRect, b: CalloutRect) {
+  return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+}
+
+function segmentCrossesRect(start: { x: number; y: number }, end: { x: number; y: number }, rect: CalloutRect) {
+  for (let step = 1; step <= 12; step += 1) {
+    const ratio = step / 13;
+    const x = start.x + (end.x - start.x) * ratio;
+    const y = start.y + (end.y - start.y) * ratio;
+    if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) return true;
+  }
+  return false;
 }
 
 function getAnswer(payload: OpenRouterResponse) {
@@ -745,12 +893,20 @@ function parseDashboardLight(
     meaning,
     urgency,
     confidence,
+    x,
+    y,
+    width,
+    height,
   } = value;
 
   if (
     typeof name !== 'string' ||
     typeof color !== 'string' ||
     typeof meaning !== 'string' ||
+    typeof x !== 'number' ||
+    typeof y !== 'number' ||
+    typeof width !== 'number' ||
+    typeof height !== 'number' ||
     !isWarningUrgency(urgency) ||
     !isConfidence(confidence)
   ) {
@@ -771,7 +927,15 @@ function parseDashboardLight(
     meaning: cleanMeaning,
     urgency,
     confidence,
+    x: clamp(x, 0, 1000),
+    y: clamp(y, 0, 1000),
+    width: clamp(width, 0, 1000),
+    height: clamp(height, 0, 1000),
   };
+}
+
+function clamp(value: number, min: number, max: number) {
+  return Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : min;
 }
 
 function isRecord(
@@ -827,32 +991,6 @@ function urgencyLabel(urgency: WarningUrgency) {
   }
 
   return 'CHECK SOON';
-}
-
-function warningColor(color: string) {
-  const normalized = color.toLowerCase();
-
-  if (normalized.includes('red')) {
-    return COLORS.red;
-  }
-
-  if (
-    normalized.includes('amber') ||
-    normalized.includes('orange') ||
-    normalized.includes('yellow')
-  ) {
-    return COLORS.amber;
-  }
-
-  if (normalized.includes('green')) {
-    return COLORS.green;
-  }
-
-  if (normalized.includes('blue')) {
-    return COLORS.blue;
-  }
-
-  return COLORS.muted;
 }
 
 function urgencyBackground(
@@ -997,11 +1135,29 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     backgroundColor: COLORS.panel,
   },
-  preview: {
+  imageStage: {
+    height: RESULT_IMAGE_HEIGHT,
     width: '100%',
-    height: 250,
+    position: 'relative',
     backgroundColor: COLORS.black,
   },
+  preview: {
+    width: '100%',
+    height: RESULT_IMAGE_HEIGHT,
+    backgroundColor: COLORS.black,
+  },
+  expandButton: { position: 'absolute', right: 10, top: 10, zIndex: 5, width: 38, height: 38, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.72)' },
+  expandIcon: { color: 'white', fontSize: 23, lineHeight: 27 },
+  annotationLayer: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, zIndex: 4 },
+  annotationItem: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0 },
+  calloutLine: { position: 'absolute', height: 2, zIndex: 4 },
+  detectionCallout: { position: 'absolute', width: CALLOUT_SIZE, height: CALLOUT_SIZE, borderWidth: 2, borderRadius: 9, alignItems: 'center', justifyContent: 'center', zIndex: 6 },
+  detectionCalloutLabel: { fontSize: 14, fontWeight: '900' },
+  fullScreen: { flex: 1, backgroundColor: COLORS.black, alignItems: 'center', justifyContent: 'center' },
+  fullScreenPreview: { width: '100%', height: '100%' },
+  fullScreenClose: { position: 'absolute', right: 16, top: 16, zIndex: 10, width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.75)' },
+  fullScreenCallout: { position: 'absolute', width: CALLOUT_SIZE, height: CALLOUT_SIZE, borderWidth: 2, borderRadius: 9, alignItems: 'center', justifyContent: 'center', zIndex: 6 },
+  fullScreenCalloutLabel: { fontSize: 16, fontWeight: '900' },
   caption: {
     color: COLORS.muted,
     fontSize: 10,
@@ -1069,12 +1225,18 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'flex-start',
   },
-  dot: {
-    width: 8,
-    height: 8,
-    marginTop: 5,
+  numberBadge: {
+    width: 26,
+    height: 26,
     marginRight: 10,
-    borderRadius: 4,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  numberText: {
+    color: '#101820',
+    fontSize: 13,
+    fontWeight: '900',
   },
   resultCopy: {
     flex: 1,
